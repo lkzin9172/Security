@@ -41,7 +41,7 @@ def init_db():
     with db() as con:
         con.execute("""CREATE TABLE IF NOT EXISTS config(
             guild_id INTEGER PRIMARY KEY, owner_role_id INTEGER, log_channel_id INTEGER,
-            guard_channel_id INTEGER, admin_mode INTEGER DEFAULT 0, auto_setup INTEGER DEFAULT 0,
+            guard_channel_id INTEGER, admin_mode INTEGER DEFAULT 0, auto_setup INTEGER DEFAULT 0, security_enabled INTEGER DEFAULT 0,
             ai_enabled INTEGER DEFAULT 0, ticket_category_id INTEGER)""")
         con.execute("""CREATE TABLE IF NOT EXISTS strikes(
             guild_id INTEGER, user_id INTEGER, count INTEGER, updated REAL,
@@ -52,7 +52,7 @@ def init_db():
         columns = {row[1] for row in con.execute("PRAGMA table_info(config)")}
         for name, declaration in {
             "owner_role_id": "INTEGER", "log_channel_id": "INTEGER", "guard_channel_id": "INTEGER",
-            "admin_mode": "INTEGER DEFAULT 0", "auto_setup": "INTEGER DEFAULT 0",
+            "admin_mode": "INTEGER DEFAULT 0", "auto_setup": "INTEGER DEFAULT 0", "security_enabled": "INTEGER DEFAULT 0",
             "ai_enabled": "INTEGER DEFAULT 0", "ticket_category_id": "INTEGER"
         }.items():
             if name not in columns:
@@ -66,7 +66,7 @@ def get_config(guild_id: int) -> dict:
 
 
 def set_config(guild_id: int, **values):
-    allowed = {"owner_role_id", "log_channel_id", "guard_channel_id", "admin_mode", "auto_setup", "ai_enabled", "ticket_category_id"}
+    allowed = {"owner_role_id", "log_channel_id", "guard_channel_id", "admin_mode", "auto_setup", "security_enabled", "ai_enabled", "ticket_category_id"}
     values = {key: value for key, value in values.items() if key in allowed}
     if not values:
         return
@@ -359,11 +359,16 @@ class SecurityPanel(discord.ui.View):
         cfg = get_config(self.guild.id)
         self.admin_mode = bool(cfg.get("admin_mode"))
         self.ai_mode = bool(cfg.get("ai_enabled"))
+        self.security_mode = bool(cfg.get("security_enabled"))
         for child in self.children:
             if isinstance(child, discord.ui.Button) and child.custom_id == "security:admin":
                 child.label = "Administrar: LIGADO" if self.admin_mode else "Administrar: DESLIGADO"
                 child.emoji = "🟢" if self.admin_mode else "🔴"
                 child.style = discord.ButtonStyle.success if self.admin_mode else discord.ButtonStyle.danger
+            elif isinstance(child, discord.ui.Button) and child.custom_id == "security:guard":
+                child.label = "SECURITY: LIGADO" if self.security_mode else "SECURITY: DESLIGADO"
+                child.emoji = "🛡️"
+                child.style = discord.ButtonStyle.success if self.security_mode else discord.ButtonStyle.secondary
             elif isinstance(child, discord.ui.Button) and child.custom_id == "security:ai":
                 child.label = "Atendimento IA: LIGADO" if self.ai_mode else "Atendimento IA: DESLIGADO"
                 child.emoji = "🟢" if self.ai_mode else "🤖"
@@ -398,6 +403,13 @@ class SecurityPanel(discord.ui.View):
     async def admin_toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
         new_value = not bool(get_config(self.guild.id).get("admin_mode"))
         set_config(self.guild.id, admin_mode=int(new_value))
+        self.refresh_labels()
+        await interaction.response.edit_message(view=self)
+
+    @discord.ui.button(label="SECURITY: DESLIGADO", emoji="🛡️", style=discord.ButtonStyle.secondary, row=4, custom_id="security:guard")
+    async def security_toggle(self, interaction: discord.Interaction, button: discord.ui.Button):
+        new_value = not bool(get_config(self.guild.id).get("security_enabled"))
+        set_config(self.guild.id, security_enabled=int(new_value))
         self.refresh_labels()
         await interaction.response.edit_message(view=self)
 
@@ -443,6 +455,7 @@ async def security(interaction: discord.Interaction):
             "**Central de proteção e administração**\n\n"
             f"📋 Logs: {logs_label}\n"
             f"📢 Avisos: {guard_label}\n"
+            f"🛡️ SECURITY (expulsar bots): {'🟢 Ligado' if cfg.get('security_enabled') else '🔴 Desligado'}\n"
             f"🤖 Administração: {'🟢 Ligada' if cfg.get('admin_mode') else '🔴 Desligada'}\n"
             f"💬 Atendimento Gemini: {'🟢 Ligado' if cfg.get('ai_enabled') else '🔴 Desligado'}"
         ),
@@ -454,11 +467,11 @@ async def security(interaction: discord.Interaction):
 @bot.event
 async def on_member_join(member: discord.Member):
     if member.bot:
-        with db() as con:
-            trusted = con.execute("SELECT 1 FROM trusted_bots WHERE guild_id=? AND user_id=?", (member.guild.id, member.id)).fetchone()
-        if not trusted:
-            await punish(member.guild, member, "Bot recém-adicionado não está na lista de bots confiáveis.")
-            return
+        cfg = get_config(member.guild.id)
+        if cfg.get("security_enabled"):
+            # Expulsa imediatamente qualquer conta de bot que entrar enquanto SECURITY estiver ligado.
+            await punish(member.guild, member, "SECURITY PRO: entrada de bot bloqueada automaticamente.")
+        return
     age_days = (discord.utils.utcnow() - member.created_at).total_seconds() / 86400
     if age_days < 3:
         await log_event(member.guild, f"👀 Conta recente entrou: {member.mention} — criada há {age_days:.1f} dias.")
